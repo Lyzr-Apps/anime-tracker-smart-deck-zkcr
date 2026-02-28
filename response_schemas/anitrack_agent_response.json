@@ -1,0 +1,36 @@
+{
+  "agent_name": "AniTrack Agent",
+  "agent_id": "69a27b44cc44e0dcaf39e8ac",
+  "description": "Conversational anime assistant that suggests new anime based on user preferences and viewing history, tracks episode watch progress, organizes watchlist into categories (watching, planned, completed, dropped), and provides reminders about unwatched series. Uses web search to fetch anime details, ratings, and recommendations.",
+  "agent_type": "json",
+  "accessor": "result",
+  "auto_generated": true,
+  "response_schema": {
+    "response": "string",
+    "anime_suggestions": [
+      {
+        "title": "string",
+        "episodes": "string",
+        "rating": "string",
+        "genres": "string",
+        "synopsis": "string",
+        "status": "string"
+      }
+    ],
+    "action_type": "string"
+  },
+  "example_response": {
+    "response": "The main text response from the agent",
+    "anime_suggestions": [
+      {
+        "title": "Anime title",
+        "episodes": "Total episode count",
+        "rating": "Rating from MAL or similar",
+        "genres": "Comma-separated genre list",
+        "synopsis": "Brief synopsis",
+        "status": "Airing status (Finished, Ongoing, Upcoming)"
+      }
+    ],
+    "action_type": "Type of action taken: suggestion, watchlist_update, progress_update, reminder, general_chat"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "agent_name": "AniTrack Agent",
+  "agent_type": "text",
+  "accessor": "json",
+  "has_module_outputs": false,
+  "schema": {
+    "response": { "type": "string", "description": "The main text response from the agent" },
+    "anime_suggestions": {
+      "type": "array",
+      "description": "List of anime suggestions when user asks for recommendations",
+      "items": {
+        "title": { "type": "string" },
+        "episodes": { "type": "string" },
+        "rating": { "type": "string" },
+        "genres": { "type": "string" },
+        "synopsis": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "action_type": { "type": "string", "description": "Type of action: suggestion, watchlist_update, progress_update, reminder, general_chat" }
+  }
+}

@@ -1,14 +1,13 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { callAIAgent } from '@/lib/aiAgent'
-import { Send, Star, Sparkles, Plus, ChevronDown, ChevronUp, Loader2 } from 'lucide-react'
+import { Send, Star, Sparkles, Plus, ChevronDown, ChevronUp, Loader2, Search, Image, RefreshCw, TrendingUp, Bookmark } from 'lucide-react'
 
 interface AnimeSuggestion {
   title: string
@@ -19,6 +18,13 @@ interface AnimeSuggestion {
   status: string
 }
 
+interface EnrichedSuggestion extends AnimeSuggestion {
+  imageUrl?: string
+  malUrl?: string
+  score?: number
+  fetchedImage: boolean
+}
+
 interface SuggestionsSectionProps {
   onAddToWatchlist: (suggestion: AnimeSuggestion) => void
   agentId: string
@@ -27,88 +33,174 @@ interface SuggestionsSectionProps {
 
 const ALL_GENRES = ['Action', 'Romance', 'Thriller', 'Isekai', 'Slice of Life', 'Sci-Fi', 'Horror', 'Comedy', 'Drama', 'Sports', 'Fantasy', 'Mystery']
 
-function renderMarkdown(text: string) {
-  if (!text) return null
-  return (
-    <div className="space-y-2">
-      {text.split('\n').map((line, i) => {
-        if (line.startsWith('### ')) return <h4 key={i} className="font-semibold text-sm mt-3 mb-1">{line.slice(4)}</h4>
-        if (line.startsWith('## ')) return <h3 key={i} className="font-semibold text-base mt-3 mb-1">{line.slice(3)}</h3>
-        if (line.startsWith('# ')) return <h2 key={i} className="font-bold text-lg mt-4 mb-2">{line.slice(2)}</h2>
-        if (line.startsWith('- ') || line.startsWith('* ')) return <li key={i} className="ml-4 list-disc text-sm">{formatInline(line.slice(2))}</li>
-        if (/^\d+\.\s/.test(line)) return <li key={i} className="ml-4 list-decimal text-sm">{formatInline(line.replace(/^\d+\.\s/, ''))}</li>
-        if (!line.trim()) return <div key={i} className="h-1" />
-        return <p key={i} className="text-sm">{formatInline(line)}</p>
-      })}
-    </div>
-  )
+const GRADIENT_COLORS = [
+  'from-purple-600/40 to-indigo-900/60',
+  'from-pink-600/40 to-rose-900/60',
+  'from-cyan-600/40 to-blue-900/60',
+  'from-emerald-600/40 to-green-900/60',
+  'from-amber-600/40 to-orange-900/60',
+  'from-violet-600/40 to-purple-900/60',
+  'from-teal-600/40 to-cyan-900/60',
+  'from-red-600/40 to-rose-900/60',
+]
+
+async function fetchAnimeImage(title: string): Promise<{ imageUrl: string; malUrl: string; score: number } | null> {
+  try {
+    const cleanTitle = title.replace(/[^\w\s]/g, ' ').trim()
+    const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(cleanTitle)}&limit=1&sfw=true`)
+    if (!res.ok) return null
+    const data = await res.json()
+    const anime = data?.data?.[0]
+    if (!anime) return null
+    return {
+      imageUrl: anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '',
+      malUrl: anime.url || '',
+      score: anime.score || 0,
+    }
+  } catch {
+    return null
+  }
 }
 
-function formatInline(text: string) {
-  const parts = text.split(/\*\*(.*?)\*\*/g)
-  if (parts.length === 1) return text
-  return parts.map((part, i) => i % 2 === 1 ? <strong key={i} className="font-semibold">{part}</strong> : part)
+async function fetchImagesWithRateLimit(suggestions: AnimeSuggestion[]): Promise<EnrichedSuggestion[]> {
+  const enriched: EnrichedSuggestion[] = suggestions.map(s => ({ ...s, fetchedImage: false }))
+
+  for (let i = 0; i < enriched.length; i++) {
+    if (i > 0) {
+      await new Promise(resolve => setTimeout(resolve, 350))
+    }
+    try {
+      const imgData = await fetchAnimeImage(enriched[i].title)
+      if (imgData) {
+        enriched[i].imageUrl = imgData.imageUrl
+        enriched[i].malUrl = imgData.malUrl
+        enriched[i].score = imgData.score
+      }
+      enriched[i].fetchedImage = true
+    } catch {
+      enriched[i].fetchedImage = true
+    }
+  }
+
+  return enriched
 }
 
 export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiveAgentId }: SuggestionsSectionProps) {
   const [selectedGenres, setSelectedGenres] = useState<string[]>([])
   const [chatInput, setChatInput] = useState('')
   const [loading, setLoading] = useState(false)
-  const [suggestions, setSuggestions] = useState<AnimeSuggestion[]>([])
-  const [responseText, setResponseText] = useState('')
+  const [suggestions, setSuggestions] = useState<EnrichedSuggestion[]>([])
   const [error, setError] = useState<string | null>(null)
   const [expandedSynopsis, setExpandedSynopsis] = useState<Record<string, boolean>>({})
+  const [addedTitles, setAddedTitles] = useState<Set<string>>(new Set())
+  const [autoLoaded, setAutoLoaded] = useState(false)
+  const [imagesLoading, setImagesLoading] = useState(false)
+  const hasAutoLoaded = useRef(false)
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres(prev => prev.includes(genre) ? prev.filter(g => g !== genre) : [...prev, genre])
   }
 
-  const handleSend = async (message: string) => {
+  const handleSend = useCallback(async (message: string) => {
     if (!message.trim() || loading) return
     setLoading(true)
     setError(null)
     setSuggestions([])
-    setResponseText('')
+    setExpandedSynopsis({})
     setActiveAgentId(agentId)
 
     try {
       const result = await callAIAgent(message, agentId)
       if (result?.success && result?.response?.status === 'success') {
         const data = result.response.result
-        const sugList = Array.isArray(data?.anime_suggestions) ? data.anime_suggestions : []
-        setSuggestions(sugList)
-        setResponseText(data?.response || result?.response?.message || '')
+        const sugList: AnimeSuggestion[] = Array.isArray(data?.anime_suggestions) ? data.anime_suggestions : []
+
+        if (sugList.length > 0) {
+          const initial: EnrichedSuggestion[] = sugList.map(s => ({ ...s, fetchedImage: false }))
+          setSuggestions(initial)
+          setLoading(false)
+
+          setImagesLoading(true)
+          const enriched = await fetchImagesWithRateLimit(sugList)
+          setSuggestions(enriched)
+          setImagesLoading(false)
+        } else {
+          const responseText = data?.response || result?.response?.message || ''
+          if (responseText) {
+            setSuggestions([{
+              title: 'AI Response',
+              episodes: '',
+              rating: '',
+              genres: '',
+              synopsis: responseText,
+              status: '',
+              fetchedImage: true,
+            }])
+          }
+          setLoading(false)
+        }
       } else {
         setError(result?.response?.message || 'Failed to get suggestions. Please try again.')
+        setLoading(false)
       }
     } catch {
       setError('Something went wrong. Please try again.')
-    } finally {
       setLoading(false)
+    } finally {
       setActiveAgentId(null)
     }
-  }
+  }, [loading, agentId, setActiveAgentId])
+
+  useEffect(() => {
+    if (!hasAutoLoaded.current) {
+      hasAutoLoaded.current = true
+      setAutoLoaded(true)
+      handleSend('Suggest me 6 popular and highly rated anime that are must-watch. Include a mix of different genres, both classic and recent. Give diverse recommendations across action, thriller, drama, and fantasy.')
+    }
+  }, [])
 
   const handleQuickSuggest = () => {
     const genreText = selectedGenres.length > 0 ? ` in the genres: ${selectedGenres.join(', ')}` : ''
-    handleSend(`Suggest me some popular and highly rated anime${genreText}. Include a mix of classics and recent releases.`)
+    handleSend(`Suggest me 6 popular and highly rated anime${genreText}. Include a mix of classics and recent releases with diverse genres.`)
+  }
+
+  const handleAddToWatchlist = (sug: EnrichedSuggestion) => {
+    onAddToWatchlist(sug)
+    setAddedTitles(prev => new Set(prev).add(sug.title))
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Discover Anime</h1>
-        <p className="text-muted-foreground text-sm mt-1">Get AI-powered recommendations</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">Discover Anime</h1>
+          <p className="text-muted-foreground text-sm mt-1">AI-powered recommendations with posters</p>
+        </div>
+        {suggestions.length > 0 && !loading && (
+          <Button variant="outline" size="sm" onClick={handleQuickSuggest} disabled={loading} className="gap-1.5 text-xs">
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </Button>
+        )}
       </div>
 
       <Card className="shadow-xl border-border">
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-medium text-muted-foreground">Filter by Genre</CardTitle>
+          <CardTitle className="text-sm font-medium text-muted-foreground flex items-center gap-2">
+            <TrendingUp className="w-4 h-4" /> Filter by Genre
+          </CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex flex-wrap gap-2">
             {ALL_GENRES.map(genre => (
-              <Badge key={genre} className={`cursor-pointer transition-all duration-200 select-none ${selectedGenres.includes(genre) ? 'bg-primary text-primary-foreground shadow-lg' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`} onClick={() => toggleGenre(genre)}>
+              <Badge
+                key={genre}
+                className={`cursor-pointer transition-all duration-200 select-none text-xs px-3 py-1 ${
+                  selectedGenres.includes(genre)
+                    ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/25'
+                    : 'bg-muted text-muted-foreground hover:bg-muted/80'
+                }`}
+                onClick={() => toggleGenre(genre)}
+              >
                 {genre}
               </Badge>
             ))}
@@ -118,84 +210,196 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
 
       <div className="flex gap-3">
         <div className="relative flex-1">
-          <Input placeholder="Ask for anime suggestions... e.g. 'something like Steins;Gate'" value={chatInput} onChange={(e) => setChatInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { handleSend(chatInput); setChatInput('') } }} />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+          <Input
+            placeholder="Ask for anime suggestions... e.g. 'something like Steins;Gate'"
+            className="pl-9"
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && chatInput.trim()) { handleSend(chatInput); setChatInput('') } }}
+          />
         </div>
-        <Button onClick={() => { handleSend(chatInput); setChatInput('') }} disabled={loading || !chatInput.trim()} className="gap-1.5">
+        <Button
+          onClick={() => { handleSend(chatInput); setChatInput('') }}
+          disabled={loading || !chatInput.trim()}
+          className="gap-1.5"
+        >
           {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
           Send
         </Button>
       </div>
 
-      <Button onClick={handleQuickSuggest} disabled={loading} variant="outline" className="w-full gap-2 border-primary/30 text-primary hover:bg-primary/10">
+      <Button
+        onClick={handleQuickSuggest}
+        disabled={loading}
+        variant="outline"
+        className="w-full gap-2 border-primary/30 text-primary hover:bg-primary/10"
+      >
         <Sparkles className="w-4 h-4" />
         {loading ? 'Getting suggestions...' : 'Get AI Suggestions'}
-        {selectedGenres.length > 0 && <Badge variant="outline" className="ml-1 text-[10px]">{selectedGenres.length} genres</Badge>}
+        {selectedGenres.length > 0 && (
+          <Badge variant="outline" className="ml-1 text-[10px]">{selectedGenres.length} genres</Badge>
+        )}
       </Button>
 
       {error && (
         <Card className="border-destructive/50 shadow-lg">
-          <CardContent className="p-4 text-destructive text-sm">{error}</CardContent>
+          <CardContent className="p-4 text-destructive text-sm flex items-center gap-2">
+            <span>{error}</span>
+            <Button variant="ghost" size="sm" className="ml-auto text-xs" onClick={handleQuickSuggest}>Retry</Button>
+          </CardContent>
         </Card>
       )}
 
       {loading && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[1, 2, 3].map(i => (
-            <Card key={i} className="shadow-lg border-border">
-              <CardContent className="p-5 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {[1, 2, 3, 4, 5, 6].map(i => (
+            <Card key={i} className="shadow-xl border-border overflow-hidden">
+              <Skeleton className="w-full h-56" />
+              <CardContent className="p-4 space-y-3">
                 <Skeleton className="h-5 w-3/4" />
-                <Skeleton className="h-4 w-1/2" />
-                <Skeleton className="h-4 w-full" />
-                <Skeleton className="h-4 w-full" />
-                <Skeleton className="h-8 w-full" />
+                <div className="flex gap-2">
+                  <Skeleton className="h-4 w-16" />
+                  <Skeleton className="h-4 w-20" />
+                </div>
+                <div className="flex gap-1.5">
+                  <Skeleton className="h-5 w-14 rounded-full" />
+                  <Skeleton className="h-5 w-14 rounded-full" />
+                  <Skeleton className="h-5 w-14 rounded-full" />
+                </div>
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-9 w-full rounded-xl" />
               </CardContent>
             </Card>
           ))}
         </div>
       )}
 
-      {responseText && !loading && (
-        <Card className="shadow-lg border-border">
-          <CardContent className="p-5 text-foreground">
-            {renderMarkdown(responseText)}
-          </CardContent>
-        </Card>
-      )}
-
       {suggestions.length > 0 && !loading && (
-        <div className="space-y-3">
-          <h3 className="text-lg font-semibold text-foreground tracking-tight">Recommendations ({suggestions.length})</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg font-semibold text-foreground tracking-tight flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-primary" />
+              Recommendations
+              <Badge variant="outline" className="text-xs ml-1">{suggestions.filter(s => s.title !== 'AI Response').length}</Badge>
+            </h3>
+            {imagesLoading && (
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="w-3 h-3 animate-spin" /> Loading posters...
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {suggestions.map((sug, idx) => {
+              if (sug.title === 'AI Response') {
+                return (
+                  <Card key="ai-response" className="shadow-xl border-border col-span-full">
+                    <CardContent className="p-5 text-sm text-foreground whitespace-pre-wrap">
+                      {sug.synopsis}
+                    </CardContent>
+                  </Card>
+                )
+              }
+
               const isExpanded = expandedSynopsis[sug.title ?? idx] ?? false
+              const isAdded = addedTitles.has(sug.title)
+              const gradientClass = GRADIENT_COLORS[idx % GRADIENT_COLORS.length]
+
               return (
-                <Card key={`${sug.title ?? ''}-${idx}`} className="shadow-xl border-border hover:shadow-2xl transition-all duration-300 group">
-                  <CardContent className="p-5 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <h4 className="font-semibold text-foreground leading-tight">{sug.title ?? 'Unknown Title'}</h4>
-                      {sug.status && <Badge variant="outline" className="text-[10px] flex-shrink-0 whitespace-nowrap">{sug.status}</Badge>}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                      {sug.rating && <span className="flex items-center gap-1"><Star className="w-3.5 h-3.5 fill-yellow-400 text-yellow-400" />{sug.rating}</span>}
-                      {sug.episodes && <span>{sug.episodes} episodes</span>}
-                    </div>
-                    {sug.genres && (
-                      <div className="flex flex-wrap gap-1">
-                        {sug.genres.split(',').map(g => g.trim()).filter(Boolean).slice(0, 4).map(g => <Badge key={g} variant="outline" className="text-[10px] px-1.5 py-0">{g}</Badge>)}
+                <Card
+                  key={`${sug.title ?? ''}-${idx}`}
+                  className="shadow-xl border-border overflow-hidden hover:shadow-2xl hover:scale-[1.02] transition-all duration-300 group flex flex-col"
+                >
+                  <div className="relative w-full h-56 overflow-hidden">
+                    {sug.imageUrl ? (
+                      <>
+                        <img
+                          src={sug.imageUrl}
+                          alt={sug.title}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                          loading="lazy"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                      </>
+                    ) : (
+                      <div className={`w-full h-full bg-gradient-to-br ${gradientClass} flex items-center justify-center`}>
+                        {!sug.fetchedImage ? (
+                          <Loader2 className="w-8 h-8 text-white/50 animate-spin" />
+                        ) : (
+                          <Image className="w-12 h-12 text-white/30" />
+                        )}
                       </div>
                     )}
+
+                    <div className="absolute top-3 left-3 flex gap-1.5">
+                      {sug.status && (
+                        <Badge className="bg-black/60 backdrop-blur-sm text-white border-0 text-[10px] px-2">
+                          {sug.status}
+                        </Badge>
+                      )}
+                    </div>
+
+                    {(sug.rating || sug.score) && (
+                      <div className="absolute top-3 right-3">
+                        <div className="bg-black/60 backdrop-blur-sm rounded-lg px-2 py-1 flex items-center gap-1">
+                          <Star className="w-3 h-3 fill-yellow-400 text-yellow-400" />
+                          <span className="text-white text-xs font-semibold">
+                            {sug.score ? sug.score.toFixed(1) : sug.rating}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="absolute bottom-3 left-3 right-3">
+                      <h4 className="font-bold text-white text-base leading-tight drop-shadow-lg line-clamp-2">
+                        {sug.title ?? 'Unknown Title'}
+                      </h4>
+                      {sug.episodes && (
+                        <p className="text-white/70 text-xs mt-1">{sug.episodes} episodes</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <CardContent className="p-4 space-y-3 flex-1 flex flex-col">
+                    {sug.genres && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {sug.genres.split(',').map(g => g.trim()).filter(Boolean).slice(0, 4).map(g => (
+                          <Badge key={g} variant="outline" className="text-[10px] px-2 py-0.5 border-border/60">
+                            {g}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+
                     {sug.synopsis && (
-                      <div>
-                        <p className={`text-sm text-muted-foreground ${isExpanded ? '' : 'line-clamp-3'}`}>{sug.synopsis}</p>
-                        {sug.synopsis.length > 150 && (
-                          <Button variant="ghost" size="sm" className="text-xs text-primary p-0 h-auto mt-1" onClick={() => setExpandedSynopsis(prev => ({ ...prev, [sug.title ?? idx]: !isExpanded }))}>
-                            {isExpanded ? <><ChevronUp className="w-3 h-3 mr-1" />Less</> : <><ChevronDown className="w-3 h-3 mr-1" />More</>}
+                      <div className="flex-1">
+                        <p className={`text-sm text-muted-foreground leading-relaxed ${isExpanded ? '' : 'line-clamp-3'}`}>
+                          {sug.synopsis}
+                        </p>
+                        {sug.synopsis.length > 120 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-xs text-primary p-0 h-auto mt-1.5 hover:bg-transparent"
+                            onClick={() => setExpandedSynopsis(prev => ({ ...prev, [sug.title ?? idx]: !isExpanded }))}
+                          >
+                            {isExpanded ? <><ChevronUp className="w-3 h-3 mr-1" />Show less</> : <><ChevronDown className="w-3 h-3 mr-1" />Read more</>}
                           </Button>
                         )}
                       </div>
                     )}
-                    <Button size="sm" className="w-full gap-1.5 mt-2" onClick={() => onAddToWatchlist(sug)}>
-                      <Plus className="w-3.5 h-3.5" /> Add to Watchlist
+
+                    <Button
+                      size="sm"
+                      className={`w-full gap-1.5 mt-auto ${isAdded ? 'bg-accent text-accent-foreground hover:bg-accent/90' : ''}`}
+                      onClick={() => handleAddToWatchlist(sug)}
+                      disabled={isAdded}
+                    >
+                      {isAdded ? (
+                        <><Bookmark className="w-3.5 h-3.5 fill-current" /> Added to Watchlist</>
+                      ) : (
+                        <><Plus className="w-3.5 h-3.5" /> Add to Watchlist</>
+                      )}
                     </Button>
                   </CardContent>
                 </Card>
@@ -205,7 +409,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
         </div>
       )}
 
-      {!loading && !responseText && suggestions.length === 0 && (
+      {!loading && suggestions.length === 0 && !error && !autoLoaded && (
         <div className="text-center py-16 text-muted-foreground">
           <Sparkles className="w-12 h-12 mx-auto mb-4 opacity-30" />
           <p className="text-lg font-medium mb-1">Ready to discover?</p>

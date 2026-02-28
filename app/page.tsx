@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { callAIAgent } from '@/lib/aiAgent'
 import { cn } from '@/lib/utils'
-import { Home, List, Sparkles, Settings, Send, Bot, Menu, MessageSquare, X, Loader2, ChevronRight } from 'lucide-react'
+import { Home, List, Sparkles, Settings, Send, Bot, Menu, MessageSquare, X, Loader2, ChevronRight, Star, Plus, Image } from 'lucide-react'
 
 import DashboardSection from './sections/DashboardSection'
 import WatchlistSection from './sections/WatchlistSection'
@@ -35,7 +35,7 @@ interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
-  suggestions?: AnimeSuggestion[]
+  suggestions?: ChatAnimeSuggestion[]
   actionType?: string
   timestamp: string
 }
@@ -47,6 +47,33 @@ interface AnimeSuggestion {
   genres: string
   synopsis: string
   status: string
+}
+
+interface ChatAnimeSuggestion extends AnimeSuggestion {
+  imageUrl?: string
+}
+
+async function fetchAnimeImageForChat(title: string): Promise<string | null> {
+  try {
+    const cleanTitle = title.replace(/[^\w\s]/g, ' ').trim()
+    const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(cleanTitle)}&limit=1&sfw=true`)
+    if (!res.ok) return null
+    const data = await res.json()
+    const anime = data?.data?.[0]
+    return anime?.images?.jpg?.image_url || null
+  } catch {
+    return null
+  }
+}
+
+async function enrichChatSuggestions(suggestions: AnimeSuggestion[]): Promise<ChatAnimeSuggestion[]> {
+  const results: ChatAnimeSuggestion[] = suggestions.map(s => ({ ...s }))
+  for (let i = 0; i < results.length; i++) {
+    if (i > 0) await new Promise(r => setTimeout(r, 350))
+    const img = await fetchAnimeImageForChat(results[i].title)
+    if (img) results[i].imageUrl = img
+  }
+  return results
 }
 
 interface Activity {
@@ -249,14 +276,23 @@ export default function Page() {
       const result = await callAIAgent(message, AGENT_ID)
       if (result?.success && result?.response?.status === 'success') {
         const data = result.response.result
-        const sugList = Array.isArray(data?.anime_suggestions) ? data.anime_suggestions : []
+        const sugList: AnimeSuggestion[] = Array.isArray(data?.anime_suggestions) ? data.anime_suggestions : []
         const responseText = data?.response || result?.response?.message || 'Got it!'
         const actionType = data?.action_type || 'general_chat'
+
+        const assistantMsgId = (Date.now() + 1).toString()
         const assistantMsg: ChatMessage = {
-          id: (Date.now() + 1).toString(), role: 'assistant', content: responseText,
+          id: assistantMsgId, role: 'assistant', content: responseText,
           suggestions: sugList, actionType, timestamp: 'Just now',
         }
         setChatMessages(prev => [...prev, assistantMsg])
+
+        if (sugList.length > 0) {
+          const enriched = await enrichChatSuggestions(sugList.slice(0, 5))
+          setChatMessages(prev => prev.map(m =>
+            m.id === assistantMsgId ? { ...m, suggestions: enriched } : m
+          ))
+        }
       } else {
         const errMsg: ChatMessage = { id: (Date.now() + 1).toString(), role: 'assistant', content: result?.response?.message || 'Sorry, something went wrong. Please try again.', timestamp: 'Just now' }
         setChatMessages(prev => [...prev, errMsg])
@@ -350,15 +386,28 @@ export default function Page() {
                         <div className={cn("max-w-[90%] rounded-xl px-3 py-2", msg.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground')}>
                           {msg.role === 'assistant' ? renderMarkdown(msg.content) : <p className="text-xs">{msg.content}</p>}
                           {Array.isArray(msg.suggestions) && msg.suggestions.length > 0 && (
-                            <div className="mt-2 space-y-1.5">
-                              {msg.suggestions.slice(0, 3).map((sug, idx) => (
-                                <div key={idx} className="bg-background/50 rounded-lg p-2 space-y-1">
-                                  <p className="text-xs font-semibold">{sug.title ?? 'Unknown'}</p>
-                                  <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                                    {sug.rating && <span>Rating: {sug.rating}</span>}
-                                    {sug.episodes && <span>{sug.episodes} eps</span>}
+                            <div className="mt-2 space-y-2">
+                              {msg.suggestions.slice(0, 5).map((sug, idx) => (
+                                <div key={idx} className="bg-background/50 rounded-lg overflow-hidden">
+                                  <div className="flex gap-2">
+                                    {sug.imageUrl ? (
+                                      <img src={sug.imageUrl} alt={sug.title} className="w-14 h-20 object-cover rounded-l-lg flex-shrink-0" loading="lazy" />
+                                    ) : (
+                                      <div className="w-14 h-20 bg-muted/60 rounded-l-lg flex items-center justify-center flex-shrink-0">
+                                        <Image className="w-5 h-5 text-muted-foreground/40" />
+                                      </div>
+                                    )}
+                                    <div className="p-2 flex-1 min-w-0 space-y-1">
+                                      <p className="text-xs font-semibold truncate">{sug.title ?? 'Unknown'}</p>
+                                      <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                                        {sug.rating && <span className="flex items-center gap-0.5"><Star className="w-2.5 h-2.5 fill-yellow-400 text-yellow-400" />{sug.rating}</span>}
+                                        {sug.episodes && <span>{sug.episodes} eps</span>}
+                                      </div>
+                                      <Button size="sm" variant="outline" className="w-full h-5 text-[9px] gap-1" onClick={() => handleAddFromSuggestion(sug)}>
+                                        <Plus className="w-2.5 h-2.5" /> Add
+                                      </Button>
+                                    </div>
                                   </div>
-                                  <Button size="sm" variant="outline" className="w-full h-6 text-[10px]" onClick={() => handleAddFromSuggestion(sug)}>Add to Watchlist</Button>
                                 </div>
                               ))}
                             </div>

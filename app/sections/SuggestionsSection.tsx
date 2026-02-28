@@ -1,13 +1,16 @@
 'use client'
 
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { callAIAgent } from '@/lib/aiAgent'
-import { Send, Star, Sparkles, Plus, ChevronDown, ChevronUp, Loader2, Search, Image, RefreshCw, TrendingUp, Bookmark } from 'lucide-react'
+import {
+  Send, Star, Sparkles, Plus, ChevronDown, ChevronUp,
+  Loader2, Search, ImageIcon, RefreshCw, TrendingUp, Bookmark
+} from 'lucide-react'
 
 interface AnimeSuggestion {
   title: string
@@ -57,7 +60,7 @@ async function fetchAnimeImage(title: string): Promise<{ imageUrl: string; malUr
       malUrl: anime.url || '',
       score: anime.score || 0,
     }
-  } catch {
+  } catch (_e) {
     return null
   }
 }
@@ -67,7 +70,7 @@ async function fetchImagesWithRateLimit(suggestions: AnimeSuggestion[]): Promise
 
   for (let i = 0; i < enriched.length; i++) {
     if (i > 0) {
-      await new Promise(resolve => setTimeout(resolve, 350))
+      await new Promise(resolve => setTimeout(resolve, 400))
     }
     try {
       const imgData = await fetchAnimeImage(enriched[i].title)
@@ -77,7 +80,7 @@ async function fetchImagesWithRateLimit(suggestions: AnimeSuggestion[]): Promise
         enriched[i].score = imgData.score
       }
       enriched[i].fetchedImage = true
-    } catch {
+    } catch (_e) {
       enriched[i].fetchedImage = true
     }
   }
@@ -93,16 +96,17 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
   const [error, setError] = useState<string | null>(null)
   const [expandedSynopsis, setExpandedSynopsis] = useState<Record<string, boolean>>({})
   const [addedTitles, setAddedTitles] = useState<Set<string>>(new Set())
-  const [autoLoaded, setAutoLoaded] = useState(false)
   const [imagesLoading, setImagesLoading] = useState(false)
   const hasAutoLoaded = useRef(false)
+  const loadingRef = useRef(false)
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres(prev => prev.includes(genre) ? prev.filter(g => g !== genre) : [...prev, genre])
   }
 
-  const handleSend = useCallback(async (message: string) => {
-    if (!message.trim() || loading) return
+  const handleSend = async (message: string) => {
+    if (!message.trim() || loadingRef.current) return
+    loadingRef.current = true
     setLoading(true)
     setError(null)
     setSuggestions([])
@@ -119,6 +123,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
           const initial: EnrichedSuggestion[] = sugList.map(s => ({ ...s, fetchedImage: false }))
           setSuggestions(initial)
           setLoading(false)
+          loadingRef.current = false
 
           setImagesLoading(true)
           const enriched = await fetchImagesWithRateLimit(sugList)
@@ -138,25 +143,28 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
             }])
           }
           setLoading(false)
+          loadingRef.current = false
         }
       } else {
         setError(result?.response?.message || 'Failed to get suggestions. Please try again.')
         setLoading(false)
+        loadingRef.current = false
       }
-    } catch {
+    } catch (_e) {
       setError('Something went wrong. Please try again.')
       setLoading(false)
+      loadingRef.current = false
     } finally {
       setActiveAgentId(null)
     }
-  }, [loading, agentId, setActiveAgentId])
+  }
 
   useEffect(() => {
     if (!hasAutoLoaded.current) {
       hasAutoLoaded.current = true
-      setAutoLoaded(true)
       handleSend('Suggest me 6 popular and highly rated anime that are must-watch. Include a mix of different genres, both classic and recent. Give diverse recommendations across action, thriller, drama, and fantasy.')
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleQuickSuggest = () => {
@@ -301,13 +309,13 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
                 )
               }
 
-              const isExpanded = expandedSynopsis[sug.title ?? idx] ?? false
+              const isExpanded = expandedSynopsis[String(sug.title || idx)] || false
               const isAdded = addedTitles.has(sug.title)
               const gradientClass = GRADIENT_COLORS[idx % GRADIENT_COLORS.length]
 
               return (
                 <Card
-                  key={`${sug.title ?? ''}-${idx}`}
+                  key={`${sug.title || 'anime'}-${idx}`}
                   className="shadow-xl border-border overflow-hidden hover:shadow-2xl hover:scale-[1.02] transition-all duration-300 group flex flex-col"
                 >
                   <div className="relative w-full h-56 overflow-hidden">
@@ -315,7 +323,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
                       <>
                         <img
                           src={sug.imageUrl}
-                          alt={sug.title}
+                          alt={sug.title || 'Anime'}
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
                           loading="lazy"
                         />
@@ -326,7 +334,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
                         {!sug.fetchedImage ? (
                           <Loader2 className="w-8 h-8 text-white/50 animate-spin" />
                         ) : (
-                          <Image className="w-12 h-12 text-white/30" />
+                          <ImageIcon className="w-12 h-12 text-white/30" />
                         )}
                       </div>
                     )}
@@ -352,7 +360,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
 
                     <div className="absolute bottom-3 left-3 right-3">
                       <h4 className="font-bold text-white text-base leading-tight drop-shadow-lg line-clamp-2">
-                        {sug.title ?? 'Unknown Title'}
+                        {sug.title || 'Unknown Title'}
                       </h4>
                       {sug.episodes && (
                         <p className="text-white/70 text-xs mt-1">{sug.episodes} episodes</p>
@@ -381,7 +389,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
                             variant="ghost"
                             size="sm"
                             className="text-xs text-primary p-0 h-auto mt-1.5 hover:bg-transparent"
-                            onClick={() => setExpandedSynopsis(prev => ({ ...prev, [sug.title ?? idx]: !isExpanded }))}
+                            onClick={() => setExpandedSynopsis(prev => ({ ...prev, [String(sug.title || idx)]: !isExpanded }))}
                           >
                             {isExpanded ? <><ChevronUp className="w-3 h-3 mr-1" />Show less</> : <><ChevronDown className="w-3 h-3 mr-1" />Read more</>}
                           </Button>
@@ -409,11 +417,11 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
         </div>
       )}
 
-      {!loading && suggestions.length === 0 && !error && !autoLoaded && (
+      {!loading && suggestions.length === 0 && !error && (
         <div className="text-center py-16 text-muted-foreground">
           <Sparkles className="w-12 h-12 mx-auto mb-4 opacity-30" />
-          <p className="text-lg font-medium mb-1">Ready to discover?</p>
-          <p className="text-sm">Select genres or ask for recommendations above</p>
+          <p className="text-lg font-medium mb-1">Loading recommendations...</p>
+          <p className="text-sm">AI is fetching the best anime for you</p>
         </div>
       )}
     </div>

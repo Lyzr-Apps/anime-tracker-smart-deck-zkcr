@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,7 @@ import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { callAIAgent } from '@/lib/aiAgent'
 import { cn } from '@/lib/utils'
-import { Home, List, Sparkles, Settings, Send, Bot, Menu, MessageSquare, X, Loader2, ChevronRight, Star, Plus, Image } from 'lucide-react'
+import { Home, List, Sparkles, Settings, Send, Bot, Menu, MessageSquare, X, Loader2, ChevronRight, Star, Plus, ImageIcon } from 'lucide-react'
 
 import DashboardSection from './sections/DashboardSection'
 import WatchlistSection from './sections/WatchlistSection'
@@ -61,7 +61,7 @@ async function fetchAnimeImageForChat(title: string): Promise<string | null> {
     const data = await res.json()
     const anime = data?.data?.[0]
     return anime?.images?.jpg?.image_url || null
-  } catch {
+  } catch (_e) {
     return null
   }
 }
@@ -69,7 +69,7 @@ async function fetchAnimeImageForChat(title: string): Promise<string | null> {
 async function enrichChatSuggestions(suggestions: AnimeSuggestion[]): Promise<ChatAnimeSuggestion[]> {
   const results: ChatAnimeSuggestion[] = suggestions.map(s => ({ ...s }))
   for (let i = 0; i < results.length; i++) {
-    if (i > 0) await new Promise(r => setTimeout(r, 350))
+    if (i > 0) await new Promise(r => setTimeout(r, 400))
     const img = await fetchAnimeImageForChat(results[i].title)
     if (img) results[i].imageUrl = img
   }
@@ -188,28 +188,28 @@ export default function Page() {
       if (savedWl) setWatchlist(JSON.parse(savedWl))
       if (savedAct) setActivities(JSON.parse(savedAct))
       if (savedPrefs) setPreferences(JSON.parse(savedPrefs))
-    } catch { /* ignore */ }
+    } catch (_e) { /* ignore */ }
   }, [])
 
   useEffect(() => {
     if (!mounted) return
     try {
       localStorage.setItem('anitrack-watchlist', JSON.stringify(watchlist))
-    } catch { /* ignore */ }
+    } catch (_e) { /* ignore */ }
   }, [watchlist, mounted])
 
   useEffect(() => {
     if (!mounted) return
     try {
       localStorage.setItem('anitrack-activities', JSON.stringify(activities))
-    } catch { /* ignore */ }
+    } catch (_e) { /* ignore */ }
   }, [activities, mounted])
 
   useEffect(() => {
     if (!mounted) return
     try {
       localStorage.setItem('anitrack-preferences', JSON.stringify(preferences))
-    } catch { /* ignore */ }
+    } catch (_e) { /* ignore */ }
   }, [preferences, mounted])
 
   useEffect(() => {
@@ -260,7 +260,7 @@ export default function Page() {
       localStorage.removeItem('anitrack-watchlist')
       localStorage.removeItem('anitrack-activities')
       localStorage.removeItem('anitrack-preferences')
-    } catch { /* ignore */ }
+    } catch (_e) { /* ignore */ }
   }
 
   const handleChatSend = async () => {
@@ -297,7 +297,7 @@ export default function Page() {
         const errMsg: ChatMessage = { id: (Date.now() + 1).toString(), role: 'assistant', content: result?.response?.message || 'Sorry, something went wrong. Please try again.', timestamp: 'Just now' }
         setChatMessages(prev => [...prev, errMsg])
       }
-    } catch {
+    } catch (_e) {
       const errMsg: ChatMessage = { id: (Date.now() + 1).toString(), role: 'assistant', content: 'Connection error. Please try again.', timestamp: 'Just now' }
       setChatMessages(prev => [...prev, errMsg])
     } finally {
@@ -394,7 +394,7 @@ export default function Page() {
                                       <img src={sug.imageUrl} alt={sug.title} className="w-14 h-20 object-cover rounded-l-lg flex-shrink-0" loading="lazy" />
                                     ) : (
                                       <div className="w-14 h-20 bg-muted/60 rounded-l-lg flex items-center justify-center flex-shrink-0">
-                                        <Image className="w-5 h-5 text-muted-foreground/40" />
+                                        <ImageIcon className="w-5 h-5 text-muted-foreground/40" />
                                       </div>
                                     )}
                                     <div className="p-2 flex-1 min-w-0 space-y-1">

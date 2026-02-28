@@ -23,7 +23,6 @@ interface AnimeSuggestion {
 
 interface EnrichedSuggestion extends AnimeSuggestion {
   imageUrl?: string
-  malUrl?: string
   score?: number
   fetchedImage: boolean
 }
@@ -47,45 +46,57 @@ const GRADIENT_COLORS = [
   'from-red-600/40 to-rose-900/60',
 ]
 
-async function fetchAnimeImage(title: string): Promise<{ imageUrl: string; malUrl: string; score: number } | null> {
+// Session-level image cache to avoid refetching
+const imageCache = new Map<string, { imageUrl: string; score: number } | null>()
+
+async function fetchAnimeImage(title: string): Promise<{ imageUrl: string; score: number } | null> {
+  const cacheKey = title.toLowerCase().trim()
+  if (imageCache.has(cacheKey)) return imageCache.get(cacheKey) || null
+
   try {
     const cleanTitle = title.replace(/[^\w\s]/g, ' ').trim()
     const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(cleanTitle)}&limit=1&sfw=true`)
-    if (!res.ok) return null
+    if (!res.ok) {
+      imageCache.set(cacheKey, null)
+      return null
+    }
     const data = await res.json()
     const anime = data?.data?.[0]
-    if (!anime) return null
-    return {
+    if (!anime) {
+      imageCache.set(cacheKey, null)
+      return null
+    }
+    const result = {
       imageUrl: anime.images?.jpg?.large_image_url || anime.images?.jpg?.image_url || '',
-      malUrl: anime.url || '',
       score: anime.score || 0,
     }
+    imageCache.set(cacheKey, result)
+    return result
   } catch (_e) {
+    imageCache.set(cacheKey, null)
     return null
   }
 }
 
-async function fetchImagesWithRateLimit(suggestions: AnimeSuggestion[]): Promise<EnrichedSuggestion[]> {
-  const enriched: EnrichedSuggestion[] = suggestions.map(s => ({ ...s, fetchedImage: false }))
-
-  for (let i = 0; i < enriched.length; i++) {
-    if (i > 0) {
-      await new Promise(resolve => setTimeout(resolve, 400))
-    }
-    try {
-      const imgData = await fetchAnimeImage(enriched[i].title)
-      if (imgData) {
-        enriched[i].imageUrl = imgData.imageUrl
-        enriched[i].malUrl = imgData.malUrl
-        enriched[i].score = imgData.score
-      }
-      enriched[i].fetchedImage = true
-    } catch (_e) {
-      enriched[i].fetchedImage = true
+// Fetch images in parallel batches of 3, update each card as it loads
+async function fetchImagesProgressively(
+  suggestions: AnimeSuggestion[],
+  onUpdate: (index: number, data: { imageUrl: string; score: number } | null) => void
+): Promise<void> {
+  const BATCH_SIZE = 3
+  for (let batchStart = 0; batchStart < suggestions.length; batchStart += BATCH_SIZE) {
+    const batch = suggestions.slice(batchStart, batchStart + BATCH_SIZE)
+    const promises = batch.map((sug, i) =>
+      fetchAnimeImage(sug.title).then(data => {
+        onUpdate(batchStart + i, data)
+      })
+    )
+    await Promise.allSettled(promises)
+    // Small delay between batches to respect Jikan rate limit
+    if (batchStart + BATCH_SIZE < suggestions.length) {
+      await new Promise(r => setTimeout(r, 350))
     }
   }
-
-  return enriched
 }
 
 export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiveAgentId }: SuggestionsSectionProps) {
@@ -99,6 +110,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
   const [imagesLoading, setImagesLoading] = useState(false)
   const hasAutoLoaded = useRef(false)
   const loadingRef = useRef(false)
+  const fetchAbort = useRef(0) // generation counter to cancel stale fetches
 
   const toggleGenre = (genre: string) => {
     setSelectedGenres(prev => prev.includes(genre) ? prev.filter(g => g !== genre) : [...prev, genre])
@@ -113,22 +125,43 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
     setExpandedSynopsis({})
     setActiveAgentId(agentId)
 
+    // Increment generation to cancel any in-flight image fetches
+    const currentGen = ++fetchAbort.current
+
     try {
       const result = await callAIAgent(message, agentId)
+
+      // If a newer request has started, discard this result
+      if (currentGen !== fetchAbort.current) return
+
       if (result?.success && result?.response?.status === 'success') {
         const data = result.response.result
         const sugList: AnimeSuggestion[] = Array.isArray(data?.anime_suggestions) ? data.anime_suggestions : []
 
         if (sugList.length > 0) {
+          // Show cards immediately with AI data (no images yet)
           const initial: EnrichedSuggestion[] = sugList.map(s => ({ ...s, fetchedImage: false }))
           setSuggestions(initial)
           setLoading(false)
           loadingRef.current = false
 
+          // Then progressively load images — each card updates as its image arrives
           setImagesLoading(true)
-          const enriched = await fetchImagesWithRateLimit(sugList)
-          setSuggestions(enriched)
-          setImagesLoading(false)
+          await fetchImagesProgressively(sugList, (index, imgData) => {
+            if (currentGen !== fetchAbort.current) return // cancelled
+            setSuggestions(prev => prev.map((s, i) => {
+              if (i !== index) return s
+              return {
+                ...s,
+                imageUrl: imgData?.imageUrl || undefined,
+                score: imgData?.score || undefined,
+                fetchedImage: true,
+              }
+            }))
+          })
+          if (currentGen === fetchAbort.current) {
+            setImagesLoading(false)
+          }
         } else {
           const responseText = data?.response || result?.response?.message || ''
           if (responseText) {
@@ -151,25 +184,29 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
         loadingRef.current = false
       }
     } catch (_e) {
-      setError('Something went wrong. Please try again.')
-      setLoading(false)
-      loadingRef.current = false
+      if (currentGen === fetchAbort.current) {
+        setError('Something went wrong. Please try again.')
+        setLoading(false)
+        loadingRef.current = false
+      }
     } finally {
-      setActiveAgentId(null)
+      if (currentGen === fetchAbort.current) {
+        setActiveAgentId(null)
+      }
     }
   }
 
   useEffect(() => {
     if (!hasAutoLoaded.current) {
       hasAutoLoaded.current = true
-      handleSend('Suggest me 6 popular and highly rated anime that are must-watch. Include a mix of different genres, both classic and recent. Give diverse recommendations across action, thriller, drama, and fantasy.')
+      handleSend('Suggest 6 top rated anime, mix of genres. Be concise.')
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleQuickSuggest = () => {
-    const genreText = selectedGenres.length > 0 ? ` in the genres: ${selectedGenres.join(', ')}` : ''
-    handleSend(`Suggest me 6 popular and highly rated anime${genreText}. Include a mix of classics and recent releases with diverse genres.`)
+    const genreText = selectedGenres.length > 0 ? ` in genres: ${selectedGenres.join(', ')}` : ''
+    handleSend(`Suggest 6 highly rated anime${genreText}. Mix of classic and recent. Be concise.`)
   }
 
   const handleAddToWatchlist = (sug: EnrichedSuggestion) => {
@@ -185,8 +222,8 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
           <p className="text-muted-foreground text-sm mt-1">AI-powered recommendations with posters</p>
         </div>
         {suggestions.length > 0 && !loading && (
-          <Button variant="outline" size="sm" onClick={handleQuickSuggest} disabled={loading} className="gap-1.5 text-xs">
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <Button variant="outline" size="sm" onClick={handleQuickSuggest} disabled={loading || imagesLoading} className="gap-1.5 text-xs">
+            <RefreshCw className={`w-3.5 h-3.5 ${imagesLoading ? 'animate-spin' : ''}`} /> Refresh
           </Button>
         )}
       </div>
@@ -220,7 +257,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
-            placeholder="Ask for anime suggestions... e.g. 'something like Steins;Gate'"
+            placeholder="Ask for suggestions... e.g. 'something like Steins;Gate'"
             className="pl-9"
             value={chatInput}
             onChange={(e) => setChatInput(e.target.value)}
@@ -262,7 +299,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
       {loading && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {[1, 2, 3, 4, 5, 6].map(i => (
-            <Card key={i} className="shadow-xl border-border overflow-hidden">
+            <Card key={i} className="shadow-xl border-border overflow-hidden animate-pulse">
               <Skeleton className="w-full h-56" />
               <CardContent className="p-4 space-y-3">
                 <Skeleton className="h-5 w-3/4" />
@@ -273,9 +310,7 @@ export default function SuggestionsSection({ onAddToWatchlist, agentId, setActiv
                 <div className="flex gap-1.5">
                   <Skeleton className="h-5 w-14 rounded-full" />
                   <Skeleton className="h-5 w-14 rounded-full" />
-                  <Skeleton className="h-5 w-14 rounded-full" />
                 </div>
-                <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-9 w-full rounded-xl" />
               </CardContent>
             </Card>

@@ -53,25 +53,44 @@ interface ChatAnimeSuggestion extends AnimeSuggestion {
   imageUrl?: string
 }
 
+// Shared session-level cache for anime images
+const chatImageCache = new Map<string, string | null>()
+
 async function fetchAnimeImageForChat(title: string): Promise<string | null> {
+  const cacheKey = title.toLowerCase().trim()
+  if (chatImageCache.has(cacheKey)) return chatImageCache.get(cacheKey) || null
+
   try {
     const cleanTitle = title.replace(/[^\w\s]/g, ' ').trim()
     const res = await fetch(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(cleanTitle)}&limit=1&sfw=true`)
-    if (!res.ok) return null
+    if (!res.ok) { chatImageCache.set(cacheKey, null); return null }
     const data = await res.json()
     const anime = data?.data?.[0]
-    return anime?.images?.jpg?.image_url || null
+    const url = anime?.images?.jpg?.image_url || null
+    chatImageCache.set(cacheKey, url)
+    return url
   } catch (_e) {
+    chatImageCache.set(cacheKey, null)
     return null
   }
 }
 
 async function enrichChatSuggestions(suggestions: AnimeSuggestion[]): Promise<ChatAnimeSuggestion[]> {
   const results: ChatAnimeSuggestion[] = suggestions.map(s => ({ ...s }))
-  for (let i = 0; i < results.length; i++) {
-    if (i > 0) await new Promise(r => setTimeout(r, 400))
-    const img = await fetchAnimeImageForChat(results[i].title)
-    if (img) results[i].imageUrl = img
+  // Fetch in parallel batches of 3 for speed
+  const BATCH = 3
+  for (let start = 0; start < results.length; start += BATCH) {
+    const batch = results.slice(start, start + BATCH)
+    await Promise.allSettled(
+      batch.map((sug, i) =>
+        fetchAnimeImageForChat(sug.title).then(url => {
+          if (url) results[start + i].imageUrl = url
+        })
+      )
+    )
+    if (start + BATCH < results.length) {
+      await new Promise(r => setTimeout(r, 350))
+    }
   }
   return results
 }
